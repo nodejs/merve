@@ -508,6 +508,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_module_exports_property_assignments() {
+        let source = "module.exports= {\n  test: 5,\n  arr: [1, 2]\n}\n";
+        let analysis = parse_commonjs(source).expect("should parse");
+        assert_eq!(analysis.exports_count(), 2);
+        assert_eq!(analysis.export_name(0), Some("test"));
+        assert_eq!(analysis.export_line(0), NonZeroU32::new(2));
+        assert_eq!(analysis.export_name(1), Some("arr"));
+        assert_eq!(analysis.export_line(1), NonZeroU32::new(3));
+    }
+
+    #[test]
     fn parse_reexports() {
         let source = r#"module.exports = require("./other");"#;
         let analysis = parse_commonjs(source).expect("should parse");

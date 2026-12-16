@@ -304,6 +304,14 @@ enum class RequireType {
   ExportStar
 };
 
+// Open token types tracked on the lexer nesting stack
+enum class OpenTokenType : uint8_t {
+  Paren,
+  Bracket,
+  Brace,
+  ExportObjectBrace
+};
+
 // StarExportBinding structure for tracking star export bindings
 struct StarExportBinding {
   std::string_view specifier;
@@ -354,10 +362,12 @@ private:
   const char* pos;
   const char* end;
   const char* lastTokenPos;
+  const char* exportObjectPos;
 
   uint16_t templateStackDepth;
   uint16_t openTokenDepth;
   uint16_t templateDepth;
+  uint16_t exportObjectDepth;
 
   uint32_t line;
 
@@ -366,7 +376,7 @@ private:
 
   std::array<uint16_t, STACK_DEPTH> templateStack_;
   std::array<const char*, STACK_DEPTH> openTokenPosStack_;
-  std::array<char, STACK_DEPTH> openTokenTypeStack_;
+  std::array<OpenTokenType, STACK_DEPTH> openTokenTypeStack_;
   std::array<bool, STACK_DEPTH> openClassPosStack;
   std::array<StarExportBinding, MAX_STAR_EXPORTS> starExportStack_;
   StarExportBinding* starExportStack;
@@ -519,17 +529,25 @@ private:
 
   // Parsing utilities
 
-  // STACK_DEPTH slots. A deeper '(' or '{' is a parse error.
-  bool pushOpenToken(char type, const char* tokenPos, bool isClass = false) {
+  // STACK_DEPTH slots. A deeper '(', '[' or '{' is a parse error.
+  bool pushOpenToken(OpenTokenType type, const char* tokenPos, bool isClass = false) {
     if (openTokenDepth >= STACK_DEPTH) {
       syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW, tokenPos);
       return false;
     }
-    if (type == '{')
+    if (type == OpenTokenType::Brace || type == OpenTokenType::ExportObjectBrace)
       openClassPosStack[openTokenDepth] = isClass;
     openTokenTypeStack_[openTokenDepth] = type;
     openTokenPosStack_[openTokenDepth++] = tokenPos;
+    if (type == OpenTokenType::ExportObjectBrace)
+      exportObjectDepth++;
     return true;
+  }
+
+  void popOpenToken() {
+    openTokenDepth--;
+    if (openTokenTypeStack_[openTokenDepth] == OpenTokenType::ExportObjectBrace)
+      exportObjectDepth--;
   }
 
   void syntaxError(lexer_error code, const char* at = nullptr) {
@@ -649,6 +667,9 @@ private:
           syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW);
           return;
         }
+        openClassPosStack[openTokenDepth] = false;
+        openTokenTypeStack_[openTokenDepth] = OpenTokenType::Brace;
+        openTokenPosStack_[openTokenDepth] = pos;
         templateStack_[templateStackDepth++] = templateDepth;
         templateDepth = ++openTokenDepth;
         return;
@@ -806,88 +827,125 @@ private:
     return false;
   }
 
-  // Helper to parse property value in object literal (identifier or require())
-  bool tryParsePropertyValue(char& ch) {
-    if (ch == 'r' && tryParseRequire(RequireType::ExportAssign)) {
-      ch = *pos;
-      return true;
-    }
-    if (identifier(ch)) {
-      ch = *pos;
-      return true;
-    }
-    return false;
-  }
+  void readExportProperty() {
+    const char* revertPos = pos;
+    uint32_t revertLine = line;
+    pos++;
+    char ch = commentWhitespace();
 
-  void tryParseLiteralExports() {
-    const char* revertPos = pos - 1;
-    while (pos++ < end) {
-      char ch = commentWhitespace();
-      const char* startPos = pos;
-      if (identifier(ch)) {
-        const char* endPos = pos;
-        ch = commentWhitespace();
-
-        // Check if this is a getter syntax: get identifier() { ... }
-        if (ch != ':' && endPos - startPos == 3 && matchesAt(startPos, end, "get") && identifier(ch)) {
-          ch = commentWhitespace();
-          if (ch == '(') {
-            // This is a getter, stop parsing here (early termination)
-            pos = revertPos;
-            return;
+    if (ch == '.' && matchesAt(pos + 1, end, "..")) {
+      pos += 3;
+      ch = commentWhitespace();
+      if (ch == 'r') {
+        size_t prev_reexports = re_exports.size();
+        if (tryParseRequire(RequireType::ExportAssign)) {
+          pos++;
+          char next_ch = commentWhitespace();
+          if (next_ch != ',' && next_ch != '}') {
+            while (re_exports.size() > prev_reexports) {
+              re_exports.pop_back();
+            }
           }
         }
-
-        if (ch == ':') {
-          pos++;
-          ch = commentWhitespace();
-          if (!tryParsePropertyValue(ch)) {
-            pos = revertPos;
-            return;
-          }
-        }
-        addExport(std::string_view(startPos, endPos - startPos), line);
-      } else if (ch == '\'' || ch == '"') {
-        const char* start = pos;
-        stringLiteral(ch);
-        const char* end_pos = ++pos;
-        ch = commentWhitespace();
-        if (ch == ':') {
-          pos++;
-          ch = commentWhitespace();
-          if (!tryParsePropertyValue(ch)) {
-            pos = revertPos;
-            return;
-          }
-          addExport(std::string_view(start, end_pos - start), line);
-        }
-      } else if (ch == '.' && matchesAt(pos + 1, end, "..")) {
-        pos += 3;
-        if (pos < end && *pos == 'r' && tryParseRequire(RequireType::ExportAssign)) {
-          pos++;
-        } else if (pos < end && !identifier(*pos)) {
-          pos = revertPos;
+        if (last_error) {
+          pos = end + 1;
           return;
         }
-        ch = commentWhitespace();
-      } else {
-        pos = revertPos;
-        return;
       }
+      pos = revertPos;
+      line = revertLine;
+      return;
+    }
 
-      if (ch == '}')
-        return;
+    bool isMethodOnly = false;
+    if (ch == '*') {
+      isMethodOnly = true;
+      pos++;
+      ch = commentWhitespace();
+    }
 
-      if (ch != ',') {
-        pos = revertPos;
-        return;
+    bool computed = (ch == '[');
+    if (computed) {
+      pos++;
+      ch = commentWhitespace();
+    }
+
+    const char* nameStart = pos;
+    const char* nameEnd = nullptr;
+    uint32_t exportLine = line;
+    bool isStringKey = false;
+
+    if (ch == '\'' || ch == '"') {
+      isStringKey = true;
+      stringLiteral(ch);
+      if (last_error) return;
+      nameEnd = ++pos;
+    } else if (!computed && identifier(ch)) {
+      nameEnd = pos;
+      ch = commentWhitespace();
+      if (!isMethodOnly && ch != ':' && ch != '(' && ch != ',' && ch != '}') {
+        std::string_view key(nameStart, static_cast<size_t>(nameEnd - nameStart));
+        if (key == "get" || key == "set") {
+          pos = revertPos;
+          line = revertLine;
+          return;
+        }
+        if (key == "async") {
+          isMethodOnly = true;
+          if (ch == '*') {
+            pos++;
+            ch = commentWhitespace();
+          }
+          computed = (ch == '[');
+          if (computed) {
+            pos++;
+            ch = commentWhitespace();
+          }
+          nameStart = pos;
+          exportLine = line;
+          if (ch == '\'' || ch == '"') {
+            isStringKey = true;
+            stringLiteral(ch);
+            if (last_error) return;
+            nameEnd = ++pos;
+          } else if (!computed && identifier(ch)) {
+            nameEnd = pos;
+          } else {
+            nameEnd = nullptr;
+          }
+        }
       }
     }
+
+    if (nameEnd != nullptr) {
+      ch = commentWhitespace();
+      if (computed) {
+        if (ch != ']') {
+          nameEnd = nullptr;
+        } else {
+          pos++;
+          ch = commentWhitespace();
+        }
+      }
+    }
+
+    if (nameEnd != nullptr) {
+      bool valid = isMethodOnly
+          ? (ch == '(')
+          : (ch == ':' || ch == '(' || (!computed && !isStringKey && (ch == ',' || ch == '}')));
+      if (valid) {
+        addExport(std::string_view(nameStart, static_cast<size_t>(nameEnd - nameStart)), exportLine);
+      }
+    }
+
+    pos = revertPos;
+    line = revertLine;
   }
 
   void tryParseExportsDotAssign(bool assign) {
     pos += 7;
     const char* revertPos = pos - 1;
+    uint32_t revertLine = line;
     char ch = commentWhitespace();
     switch (ch) {
       case '.': {
@@ -910,6 +968,7 @@ private:
         if (ch == '\'' || ch == '"') {
           const char* startPos = pos;
           stringLiteral(ch);
+          if (last_error) return;
           const char* endPos = ++pos;
           ch = commentWhitespace();
           if (ch != ']') break;
@@ -922,11 +981,14 @@ private:
       }
       case '=': {
         if (assign) {
+          if (pos + 1 < end && *(pos + 1) == '=') break;
           re_exports.clear();
           pos++;
           ch = commentWhitespace();
           if (ch == '{') {
-            tryParseLiteralExports();
+            exportObjectPos = pos;
+            pos = revertPos;
+            line = revertLine;
             return;
           }
           if (ch == 'r')
@@ -935,12 +997,18 @@ private:
         break;
       }
     }
+    if (last_error) {
+      pos = end + 1;
+      return;
+    }
     pos = revertPos;
+    line = revertLine;
   }
 
   void tryParseModuleExportsDotAssign() {
     pos += 6;
     const char* revertPos = pos - 1;
+    uint32_t revertLine = line;
     char ch = commentWhitespace();
     if (ch == '.') {
       pos++;
@@ -951,6 +1019,7 @@ private:
       }
     }
     pos = revertPos;
+    line = revertLine;
   }
 
   bool tryParseObjectHasOwnProperty(std::string_view it_id) {
@@ -1539,8 +1608,7 @@ private:
     char ch = commentWhitespace();
     switch (ch) {
       case '(':
-        openTokenTypeStack_[openTokenDepth] = '(';
-        openTokenPosStack_[openTokenDepth++] = startPos;
+        pushOpenToken(OpenTokenType::Paren, startPos);
         return;
       case '.':
         // Check if followed by 'meta' (possibly with whitespace)
@@ -1585,7 +1653,9 @@ private:
 public:
   CJSLexer(std::vector<export_entry>& out_exports, std::vector<export_entry>& out_re_exports)
     : source(nullptr), pos(nullptr), end(nullptr), lastTokenPos(nullptr),
+      exportObjectPos(nullptr),
       templateStackDepth(0), openTokenDepth(0), templateDepth(0),
+      exportObjectDepth(0),
       line(1),
       lastSlashWasDivision(false), nextBraceIsClass(false),
       templateStack_{}, openTokenPosStack_{}, openTokenTypeStack_{}, openClassPosStack{},
@@ -1599,10 +1669,12 @@ public:
     // Initialize lastTokenPos to before source to detect start-of-input condition
     // when checking if '/' should be treated as regex vs division operator
     lastTokenPos = source - 1;
+    exportObjectPos = nullptr;
 
     templateStackDepth = 0;
     openTokenDepth = 0;
     templateDepth = std::numeric_limits<uint16_t>::max();
+    exportObjectDepth = 0;
     line = 1;
     lastSlashWasDivision = false;
     starExportStack = &starExportStack_[0];
@@ -1653,8 +1725,8 @@ public:
               pos += 23;
               if (*pos == '(') {
                 pos++;
-                openTokenTypeStack_[openTokenDepth] = '(';
-                openTokenPosStack_[openTokenDepth++] = lastTokenPos;
+                if (!pushOpenToken(OpenTokenType::Paren, lastTokenPos))
+                  return false;
                 if (tryParseRequire(RequireType::Import) && keywordStart(startPos))
                   tryBacktrackAddStarExportBinding(startPos - 1);
               }
@@ -1663,8 +1735,8 @@ public:
               if (pos + 4 < end && matchesAt(pos, end, "Star"))
                 pos += 4;
               if (*pos == '(') {
-                openTokenTypeStack_[openTokenDepth] = '(';
-                openTokenPosStack_[openTokenDepth++] = lastTokenPos;
+                if (!pushOpenToken(OpenTokenType::Paren, lastTokenPos))
+                  return false;
                 if (*(pos + 1) == 'r') {
                   pos++;
                   tryParseRequire(RequireType::ExportStar);
@@ -1698,7 +1770,7 @@ public:
             tryParseObjectDefineOrKeys(openTokenDepth == 0);
           break;
         case '(':
-          if (!pushOpenToken('(', lastTokenPos))
+          if (!pushOpenToken(OpenTokenType::Paren, lastTokenPos))
             return false;
           break;
         case ')':
@@ -1706,19 +1778,46 @@ public:
             syntaxError(lexer_error::UNEXPECTED_PAREN);
             return false;
           }
-          openTokenDepth--;
+          popOpenToken();
+          break;
+        case '[':
+          if (exportObjectDepth > 0) {
+            if (!pushOpenToken(OpenTokenType::Bracket, lastTokenPos))
+              return false;
+          }
+          break;
+        case ']':
+          if (exportObjectDepth > 0 && openTokenDepth > 0 &&
+              openTokenTypeStack_[openTokenDepth - 1] == OpenTokenType::Bracket) {
+            popOpenToken();
+          }
+          break;
+        case ',':
+          if (exportObjectDepth > 0 && openTokenDepth > 0 &&
+              openTokenTypeStack_[openTokenDepth - 1] == OpenTokenType::ExportObjectBrace) {
+            readExportProperty();
+          }
           break;
         case '{':
-          if (!pushOpenToken('{', lastTokenPos, nextBraceIsClass))
-            return false;
-          nextBraceIsClass = false;
+          if (pos == exportObjectPos) {
+            exportObjectPos = nullptr;
+            if (!pushOpenToken(OpenTokenType::ExportObjectBrace, lastTokenPos, false))
+              return false;
+            readExportProperty();
+          } else {
+            if (!pushOpenToken(OpenTokenType::Brace, lastTokenPos, nextBraceIsClass))
+              return false;
+            nextBraceIsClass = false;
+          }
           break;
-        case '}':
+        case '}': {
           if (openTokenDepth == 0) {
             syntaxError(lexer_error::UNEXPECTED_BRACE);
             return false;
           }
-          if (openTokenDepth-- == templateDepth) {
+          uint16_t prevDepth = openTokenDepth;
+          popOpenToken();
+          if (prevDepth == templateDepth) {
             templateDepth = templateStack_[--templateStackDepth];
             templateString();
           } else {
@@ -1728,6 +1827,7 @@ public:
             }
           }
           break;
+        }
         case '\'':
         case '"':
           stringLiteral(ch);
@@ -1777,8 +1877,8 @@ public:
       if (templateDepth != std::numeric_limits<uint16_t>::max()) {
         syntaxError(lexer_error::UNTERMINATED_TEMPLATE_STRING, end);
       } else if (openTokenDepth != 0) {
-        const char open_ch = openTokenTypeStack_[openTokenDepth - 1];
-        if (open_ch == '{') {
+        const OpenTokenType open_type = openTokenTypeStack_[openTokenDepth - 1];
+        if (open_type == OpenTokenType::Brace || open_type == OpenTokenType::ExportObjectBrace) {
           syntaxError(lexer_error::UNTERMINATED_BRACE, end);
         } else {
           syntaxError(lexer_error::UNTERMINATED_PAREN, end);

@@ -64,6 +64,26 @@ TEST(c_api_tests, module_exports_literal) {
   merve_free(result);
 }
 
+TEST(c_api_tests, module_exports_literal_property_assignments) {
+  const char* source =
+      "module.exports= {\n"
+      "  test: 5,\n"
+      "  fn: () => ({ nested: 1 }),\n"
+      "  'str-key': [1, 2]\n"
+      "}\n";
+  merve_analysis result = merve_parse_commonjs(source, std::strlen(source));
+  ASSERT_NE(result, nullptr);
+  ASSERT_TRUE(merve_is_valid(result));
+  ASSERT_EQ(merve_get_exports_count(result), 3u);
+  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 0), "test"));
+  ASSERT_EQ(merve_get_export_line(result, 0), 2u);
+  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 1), "fn"));
+  ASSERT_EQ(merve_get_export_line(result, 1), 3u);
+  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 2), "str-key"));
+  ASSERT_EQ(merve_get_export_line(result, 2), 4u);
+  merve_free(result);
+}
+
 TEST(c_api_tests, reexport) {
   const char* source = "module.exports = require('./dep');";
   merve_analysis result = merve_parse_commonjs(source, std::strlen(source));

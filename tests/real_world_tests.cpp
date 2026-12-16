@@ -553,34 +553,33 @@ TEST(real_world_tests, literal_exports) {
 }
 
 TEST(real_world_tests, literal_exports_unsupported) {
+  // 'a = 5' is invalid object-literal syntax so it is skipped, while the
+  // subsequent valid shorthand property 'b' is still detected.
   auto result = lexer::parse_commonjs("\
     module.exports = { a = 5, b };\
   ");
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(result->exports.size(), 1);
-  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "a");
+  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "b");
   SUCCEED();
 }
 
 TEST(real_world_tests, literal_exports_example) {
   auto result = lexer::parse_commonjs("\n\
     module.exports = {\n\
-      // These WILL be detected as exports\n\
       a: a,\n\
       b: b,\n\
-      \n\
-      // This WILL be detected as an export\n\
       e: require('d'),\n\
-    \n\
-      // These WONT be detected as exports\n\
-      // because the object parser stops on the non-identifier\n\
-      // expression \"require('d')\"\n\
       f: 'f'\n\
     }\n\
   ");
   ASSERT_TRUE(result.has_value());
-  ASSERT_EQ(result->exports.size(), 3);
+  ASSERT_EQ(result->exports.size(), 4);
+  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "a");
+  ASSERT_EQ(lexer::get_string_view(result->exports[1]), "b");
   ASSERT_EQ(lexer::get_string_view(result->exports[2]), "e");
+  ASSERT_EQ(lexer::get_string_view(result->exports[3]), "f");
+  ASSERT_EQ(result->re_exports.size(), 0);
   SUCCEED();
 }
 
@@ -657,9 +656,19 @@ TEST(real_world_tests, literal_exports_complex) {
     };\n\
   ");
   ASSERT_TRUE(result.has_value());
-  ASSERT_EQ(result->exports.size(), 2);
+  // Non-accessor properties are detected; getters (FeedHandler, Stream, etc.)
+  // and nested EVENTS properties are skipped.
+  ASSERT_EQ(result->exports.size(), 9);
   ASSERT_EQ(lexer::get_string_view(result->exports[0]), "Parser");
   ASSERT_EQ(lexer::get_string_view(result->exports[1]), "Tokenizer");
+  ASSERT_EQ(lexer::get_string_view(result->exports[2]), "ElementType");
+  ASSERT_EQ(lexer::get_string_view(result->exports[3]), "DomHandler");
+  ASSERT_EQ(lexer::get_string_view(result->exports[4]), "DefaultHandler");
+  ASSERT_EQ(lexer::get_string_view(result->exports[5]), "parseDOM");
+  ASSERT_EQ(lexer::get_string_view(result->exports[6]), "parseFeed");
+  ASSERT_EQ(lexer::get_string_view(result->exports[7]), "createDomStream");
+  ASSERT_EQ(lexer::get_string_view(result->exports[8]), "EVENTS");
+  ASSERT_EQ(result->re_exports.size(), 0);
   SUCCEED();
 }
 
@@ -1117,15 +1126,14 @@ TEST(real_world_tests, exports_in_function) {
 }
 
 TEST(real_world_tests, multiple_module_exports_assign) {
-  // Note: module.exports = { a: 1 } with value assignments doesn't extract exports
-  // Only shorthand syntax like { a, b } extracts exports
   auto result = lexer::parse_commonjs("\
     module.exports = { a: 1 };\
     module.exports = { b: 2 };\
   ");
   ASSERT_TRUE(result.has_value());
-  // No exports detected - object literal with value assignments not supported
-  ASSERT_EQ(result->exports.size(), 0);
+  ASSERT_EQ(result->exports.size(), 2);
+  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "a");
+  ASSERT_EQ(lexer::get_string_view(result->exports[1]), "b");
   SUCCEED();
 }
 
@@ -1157,8 +1165,6 @@ TEST(real_world_tests, comment_with_keywords) {
 }
 
 TEST(real_world_tests, complex_object_literal) {
-  // Note: module.exports = { key: value } with value assignments doesn't extract exports
-  // Only shorthand syntax like { a, b } extracts exports
   auto result = lexer::parse_commonjs("\
     module.exports = {\
       foo: 'bar',\
@@ -1168,8 +1174,11 @@ TEST(real_world_tests, complex_object_literal) {
     };\
   ");
   ASSERT_TRUE(result.has_value());
-  // No exports detected - object literal with value assignments not supported
-  ASSERT_EQ(result->exports.size(), 0);
+  ASSERT_EQ(result->exports.size(), 4);
+  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "foo");
+  ASSERT_EQ(lexer::get_string_view(result->exports[1]), "baz");
+  ASSERT_EQ(lexer::get_string_view(result->exports[2]), "qux");
+  ASSERT_EQ(lexer::get_string_view(result->exports[3]), "nested");
   SUCCEED();
 }
 
@@ -1346,4 +1355,267 @@ TEST(real_world_tests, line_numbers_after_block_comment) {
   ASSERT_EQ(result->exports.size(), 1);
   ASSERT_EQ(lexer::get_string_view(result->exports[0]), "after_comment");
   ASSERT_EQ(result->exports[0].line, 5);
+}
+
+TEST(real_world_tests, literal_exports_property_assignments) {
+  // Exact reproduction from issue #27
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports= {\n"
+      "  test: 5\n"
+      "}\n"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 1);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "test");
+    ASSERT_EQ(result->exports[0].line, 2u);
+  }
+  // No whitespace around '=' or '{'
+  {
+    auto result = lexer::parse_commonjs("module.exports={test:5,'str-key':'v',\"dbl\":true}");
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 3);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "test");
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "str-key");
+    ASSERT_EQ(lexer::get_string_view(result->exports[2]), "dbl");
+  }
+  // Multi-line assignment and comments preserve accurate 1-based line numbers
+  {
+    auto result = lexer::parse_commonjs(
+      "// line 1\n"
+      "module.exports\n"
+      "  =\n"
+      "  {\n"
+      "    // line 5\n"
+      "    first: 1,\n"
+      "    second\n"
+      "      /* comment */\n"
+      "      : 'two',\n"
+      "    third: {\n"
+      "      nested: 3\n"
+      "    },\n"
+      "    fourth: 4\n"
+      "  };\n"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 4);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "first");
+    ASSERT_EQ(result->exports[0].line, 6u);
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "second");
+    ASSERT_EQ(result->exports[1].line, 7u);
+    ASSERT_EQ(lexer::get_string_view(result->exports[2]), "third");
+    ASSERT_EQ(result->exports[2].line, 10u);
+    ASSERT_EQ(lexer::get_string_view(result->exports[3]), "fourth");
+    ASSERT_EQ(result->exports[3].line, 13u);
+  }
+}
+
+TEST(real_world_tests, literal_exports_arbitrary_value_expressions) {
+  auto result = lexer::parse_commonjs(R"(
+    module.exports = {
+      num: 5,
+      neg: -1.5,
+      str: 'a, b, }',
+      req: require('dep'),
+      member: utility.member,
+      bracket: utility['member'],
+      ternary: condition ? first(1, 2) : second(3, 4),
+      commaExpr: (first(), second()),
+      tmpl: `value, ${`${1, 2}`}`,
+      regex: /[,}]/g.test(value),
+      div: (numerator / denominator) / 2,
+      fn: function (a, b) { return { nested: true, other: 2 }; },
+      arrow: (x, y) => ({ inner: 1, another: 2 }),
+      cls: class { #value = 1; get value() { return this.#value; } },
+      arr: [1, 2, { nested: [3, 4] }],
+      commented: /* comma, brace } */ 1,
+    };
+  )");
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->re_exports.size(), 0);
+  const std::vector<std::string_view> expected = {
+    "num", "neg", "str", "req", "member", "bracket", "ternary", "commaExpr",
+    "tmpl", "regex", "div", "fn", "arrow", "cls", "arr", "commented"
+  };
+  ASSERT_EQ(result->exports.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    ASSERT_EQ(lexer::get_string_view(result->exports[i]), expected[i]);
+  }
+}
+
+TEST(real_world_tests, literal_exports_methods_and_computed_keys) {
+  auto result = lexer::parse_commonjs(R"(
+    module.exports = {
+      method(a, b) { return /[,}]/.test('}'); },
+      async task() { return await work(); },
+      *sequence() { yield 1; },
+      async *stream() { yield await work(); },
+      ['computed']: 1,
+      ["computedMethod"]() {},
+      async ['asyncComputed']() {},
+      *['genComputed']() {},
+      async *['asyncGenComputed']() {},
+      'quotedMethod'() {},
+      [dynamic]: 1,
+      [getName(1, 2)]: 2,
+      ['a' + 'b']: 3,
+      0: 'zero',
+      async get() {},
+      *set() {},
+      shorthand,
+    };
+  )");
+  ASSERT_TRUE(result.has_value());
+  const std::vector<std::string_view> expected = {
+    "method", "task", "sequence", "stream", "computed", "computedMethod",
+    "asyncComputed", "genComputed", "asyncGenComputed", "quotedMethod",
+    "get", "set", "shorthand"
+  };
+  ASSERT_EQ(result->exports.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    ASSERT_EQ(lexer::get_string_view(result->exports[i]), expected[i]);
+  }
+}
+
+TEST(real_world_tests, literal_exports_contextual_keywords_and_accessors) {
+  // get, set, async as ordinary property/method/shorthand names are exported.
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports = { get: 1, set: 2, async: 3 };"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 3);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "get");
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "set");
+    ASSERT_EQ(lexer::get_string_view(result->exports[2]), "async");
+  }
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports = { get() { return 1; }, set(v) {}, async() {}, ['get']: 4 };"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 3);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "get");
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "set");
+    ASSERT_EQ(lexer::get_string_view(result->exports[2]), "async");
+  }
+  // Accessors (get/set) are skipped without exporting, and subsequent exports
+  // are still detected.
+  {
+    auto result = lexer::parse_commonjs(R"(
+      module.exports = {
+        before: 1,
+        get lazy() { return sideEffect(); },
+        set lazy(v) { sideEffect(v); },
+        get 'quoted'() { return 1; },
+        get ['computed']() { return 2; },
+        set ['computed'](v) {},
+        after: 2
+      };
+    )");
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 2);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "before");
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "after");
+  }
+}
+
+TEST(real_world_tests, literal_exports_spread_and_require_values) {
+  auto result = lexer::parse_commonjs(R"(
+    module.exports = {
+      first: 1,
+      ...require('one'),
+      ... require('two'),
+      ...require('sub').nested,
+      ...otherObj,
+      second: require('value'),
+    };
+  )");
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exports.size(), 2);
+  ASSERT_EQ(lexer::get_string_view(result->exports[0]), "first");
+  ASSERT_EQ(lexer::get_string_view(result->exports[1]), "second");
+  ASSERT_EQ(result->re_exports.size(), 2);
+  ASSERT_EQ(lexer::get_string_view(result->re_exports[0]), "one");
+  ASSERT_EQ(lexer::get_string_view(result->re_exports[1]), "two");
+}
+
+TEST(real_world_tests, literal_exports_edge_cases) {
+  // Empty object literal
+  {
+    auto result = lexer::parse_commonjs("module.exports = {};");
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 0);
+  }
+  // Reassigning bare 'exports' does not export object literal properties
+  {
+    auto result = lexer::parse_commonjs("exports = { test: 5 };");
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 0);
+  }
+  // Comparison '===' / '==' does not match assignment or clear re_exports
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports = require('./dep');\n"
+      "if (module.exports === { fake: 1 }) {}\n"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 0);
+    ASSERT_EQ(result->re_exports.size(), 1);
+    ASSERT_EQ(lexer::get_string_view(result->re_exports[0]), "./dep");
+  }
+  // Template literal after an export object must not read stale stack state
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports = { a: 1 };\n"
+      "const s = `${x, y}`;\n"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 1);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "a");
+  }
+  // Nested module.exports = { ... } inside a method
+  {
+    auto result = lexer::parse_commonjs(
+      "module.exports = {\n"
+      "  init() {\n"
+      "    module.exports = { inner: 1, inner2: 2 };\n"
+      "  },\n"
+      "  outer: 3\n"
+      "};\n"
+    );
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 4);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "init");
+    ASSERT_EQ(lexer::get_string_view(result->exports[1]), "inner");
+    ASSERT_EQ(lexer::get_string_view(result->exports[2]), "inner2");
+    ASSERT_EQ(lexer::get_string_view(result->exports[3]), "outer");
+  }
+  // Invalid string shorthand without ':' or '(' is not exported
+  {
+    auto result = lexer::parse_commonjs("module.exports = { 'not-shorthand', valid: 1 };");
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exports.size(), 1);
+    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "valid");
+  }
+  // Unterminated string key inside export object reports syntax error
+  {
+    auto result = lexer::parse_commonjs("module.exports = { 'unterminated");
+    ASSERT_FALSE(result.has_value());
+    ASSERT_EQ(lexer::get_last_error(), lexer::lexer_error::UNTERMINATED_STRING_LITERAL);
+  }
+  // Unterminated export object reports UNTERMINATED_BRACE
+  {
+    auto result = lexer::parse_commonjs("module.exports = { test: 5");
+    ASSERT_FALSE(result.has_value());
+    ASSERT_EQ(lexer::get_last_error(), lexer::lexer_error::UNTERMINATED_BRACE);
+  }
+  // Deeply nested brackets inside export object trigger OPEN_TOKEN_OVERFLOW
+  {
+    std::string source = "module.exports = { a: ";
+    source.append(kOpenTokenStackDepth * 2, '[');
+    auto result = lexer::parse_commonjs(source);
+    ASSERT_FALSE(result.has_value());
+    ASSERT_EQ(lexer::get_last_error(), lexer::lexer_error::OPEN_TOKEN_OVERFLOW);
+  }
 }
