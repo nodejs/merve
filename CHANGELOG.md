@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.4](https://github.com/nodejs/merve/compare/v1.2.3...v1.2.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* detect exports for property assignments in object literals ([#63](https://github.com/nodejs/merve/issues/63)) ([71b8a73](https://github.com/nodejs/merve/commit/71b8a7319d6fdf17587fabb4bf7e28c6f02b0e74))
+
 ## [1.2.3](https://github.com/nodejs/merve/compare/v1.2.2...v1.2.3) (2026-11-20)
 
 
