@@ -378,16 +378,12 @@ private:
   std::vector<export_entry>& exports;
   std::vector<export_entry>& re_exports;
 
-  char peekNext() const {
-    return pos + 1 < end ? *(pos + 1) : '\0';
-  }
-
   // Increments `line` when consuming a line terminator.
   // - Counts '\n' as a newline.
   // - Counts '\r' as a newline only when it is not part of a CRLF sequence.
   //   (i.e., the next character is not '\n' or we're at end-of-input.)
   void countNewline(char ch) {
-    line += (ch == '\n') || (ch == '\r' && peekNext() != '\n');
+    line += (ch == '\n') || (ch == '\r' && (pos + 1 >= end || *(pos + 1) != '\n'));
   }
 
   // Character classification helpers using lookup tables
@@ -443,24 +439,65 @@ private:
 
   // Keyword detection
   constexpr bool isExpressionKeyword(const char* p) const {
-    if (!p || p <= source) return false;
+    if (p <= source) return false;
     switch (*p) {
       case 'd':
-        return readPrecedingKeyword(p, "void") || readPrecedingKeyword(p, "yield");
+        if (p - source < 2) return false;
+        switch (*(p - 1)) {
+          case 'i':
+            return readPrecedingKeyword(p - 2, "vo");
+          case 'l':
+            return readPrecedingKeyword(p - 2, "yie");
+          default:
+            return false;
+        }
       case 'e':
-        return readPrecedingKeyword(p, "else") || readPrecedingKeyword(p, "case") || readPrecedingKeyword(p, "delete");
+        switch (*(p - 1)) {
+          case 's':
+            if (p - source < 3) return false;
+            switch (*(p - 2)) {
+              case 'l':
+                return p - 3 >= source && *(p - 3) == 'e' && keywordStart(p - 3);
+              case 'a':
+                return p - 3 >= source && *(p - 3) == 'c' && keywordStart(p - 3);
+              default:
+                return false;
+            }
+          case 't':
+            return p - source >= 2 && readPrecedingKeyword(p - 2, "dele");
+          default:
+            return false;
+        }
       case 'f':
-        return readPrecedingKeyword(p, "instanceof") || readPrecedingKeyword(p, "typeof");
+        if (p - source < 4 || *(p - 1) != 'o' || *(p - 2) != 'e')
+          return false;
+        switch (*(p - 3)) {
+          case 'c':
+            return readPrecedingKeyword(p - 4, "instan");
+          case 'p':
+            return readPrecedingKeyword(p - 4, "ty");
+          default:
+            return false;
+        }
       case 'n':
-        return readPrecedingKeyword(p, "in") || readPrecedingKeyword(p, "return");
+        return (p - 1 >= source && *(p - 1) == 'i' && keywordStart(p - 1)) ||
+               readPrecedingKeyword(p - 1, "retur");
       case 'o':
-        return readPrecedingKeyword(p, "do");
+        return p - 1 >= source && *(p - 1) == 'd' && keywordStart(p - 1);
       case 'r':
-        return readPrecedingKeyword(p, "debugger");
+        return readPrecedingKeyword(p - 1, "debugge");
       case 't':
-        return readPrecedingKeyword(p, "await");
+        return readPrecedingKeyword(p - 1, "awai");
       case 'w':
-        return readPrecedingKeyword(p, "new") || readPrecedingKeyword(p, "throw");
+        if (p - source < 2) return false;
+        switch (*(p - 1)) {
+          case 'e':
+            return p - 2 >= source && *(p - 2) == 'n' && keywordStart(p - 2);
+          case 'o':
+            return readPrecedingKeyword(p - 2, "thr");
+          default:
+            return false;
+        }
     }
     return false;
   }
@@ -472,26 +509,26 @@ private:
   }
 
   constexpr bool isExpressionTerminator(const char* curPos) const {
-    if (!curPos || curPos < source) return false;
+    if (curPos <= source) return *curPos == ';' || *curPos == ')';
     switch (*curPos) {
       case '>':
-        return curPos > source && *(curPos - 1) == '=';
+        return *(curPos - 1) == '=';
       case ';':
       case ')':
         return true;
       case 'h':
-        return readPrecedingKeyword(curPos, "catch");
+        return readPrecedingKeyword(curPos - 1, "catc");
       case 'y':
-        return readPrecedingKeyword(curPos, "finally");
+        return readPrecedingKeyword(curPos - 1, "finall");
       case 'e':
-        return readPrecedingKeyword(curPos, "else");
+        return readPrecedingKeyword(curPos - 1, "els");
     }
     return false;
   }
 
   // Parsing utilities
 
-  // STACK_DEPTH slots. A deeper '(', '[' or '{' is a parse error.
+  // STACK_DEPTH slots. A deeper '(' or '{' is a parse error.
   bool pushOpenToken(char type, const char* tokenPos, bool isClass = false) {
     if (openTokenDepth >= STACK_DEPTH) {
       syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW, tokenPos);
@@ -517,7 +554,7 @@ private:
     while (pos < end) {
       char ch = *pos;
       if (ch == '/') {
-        char next_ch = peekNext();
+        char next_ch = pos + 1 < end ? *(pos + 1) : '\0';
         if (next_ch == '/')
           lineComment();
         else if (next_ch == '*')
@@ -529,8 +566,7 @@ private:
       } else {
         countNewline(ch);
       }
-      if (pos >= end) return '\0';
-      pos++;
+      if (pos < end) pos++;
     }
     return '\0';
   }
@@ -549,7 +585,7 @@ private:
     pos++;
     while (++pos < end) {
       char ch = *pos;
-      if (ch == '*' && peekNext() == '/') {
+      if (ch == '*' && pos + 1 < end && *(pos + 1) == '/') {
         pos++;
         return;
       }
@@ -567,7 +603,7 @@ private:
         ch = *++pos;
         if (ch == '\r') {
           ++line;
-          if (peekNext() == '\n')
+          if (pos + 1 < end && *(pos + 1) == '\n')
             pos++;
         } else if (ch == '\n') {
           ++line;
@@ -612,7 +648,7 @@ private:
   void templateString() {
     while (++pos < end) {
       char ch = *pos;
-      if (ch == '$' && peekNext() == '{') {
+      if (ch == '$' && pos + 1 < end && *(pos + 1) == '{') {
         pos++;
         if (templateStackDepth >= STACK_DEPTH) {
           syntaxError(lexer_error::TEMPLATE_NEST_OVERFLOW);
@@ -781,87 +817,68 @@ private:
   void readExportProperty() {
     const char* revertPos = pos;
     uint32_t revertLine = line;
-    auto revert = [&]() {
-      pos = revertPos;
-      line = revertLine;
-    };
     pos++;
     char ch = commentWhitespace();
 
     if (ch == '.' && matchesAt(pos + 1, end, "..")) {
       pos += 3;
-      ch = commentWhitespace();
-      if (ch == 'r') {
-        size_t prev_reexports = re_exports.size();
+      if (commentWhitespace() == 'r') {
+        size_t prev = re_exports.size();
         if (tryParseRequire(RequireType::ExportAssign)) {
           pos++;
           char next_ch = commentWhitespace();
-          if (next_ch != ',' && next_ch != '}')
-            re_exports.resize(prev_reexports);
+          if (next_ch != ',' && next_ch != '}') re_exports.resize(prev);
         }
         if (last_error) return;
       }
-      revert();
-      return;
-    }
-
-    bool isMethodOnly = false;
-    const char* nameStart = pos;
-    uint32_t exportLine = line;
-    if (identifier(ch)) {
-      std::string_view key(nameStart, static_cast<size_t>(pos - nameStart));
-      ch = commentWhitespace();
-      if (ch == ':' || ch == '(' || ch == ',' || ch == '}') {
-        addExport(key, exportLine);
-        revert();
-        return;
-      }
-      if (key != "async") {
-        revert();
-        return;
-      }
-      isMethodOnly = true;
-    }
-
-    if (ch == '*') {
-      isMethodOnly = true;
-      pos++;
-      ch = commentWhitespace();
-    }
-
-    bool computed = (ch == '[');
-    if (computed) {
-      pos++;
-      ch = commentWhitespace();
-    }
-
-    nameStart = pos;
-    const char* nameEnd = nullptr;
-    exportLine = line;
-    if (ch == '\'' || ch == '"') {
-      stringLiteral(ch);
-      if (last_error) return;
-      nameEnd = ++pos;
-    } else if (!computed && isMethodOnly && identifier(ch)) {
-      nameEnd = pos;
-    }
-
-    if (nameEnd != nullptr) {
-      ch = commentWhitespace();
-      if (computed) {
-        if (ch != ']') {
-          nameEnd = nullptr;
+    } else {
+      bool methodOnly = false;
+      const char* nameStart = pos;
+      uint32_t exportLine = line;
+      if (identifier(ch)) {
+        std::string_view key(nameStart, pos - nameStart);
+        ch = commentWhitespace();
+        if (ch == ':' || ch == '(' || ch == ',' || ch == '}') {
+          addExport(key, exportLine);
+          ch = '\0';
+        } else if (key == "async") {
+          methodOnly = true;
         } else {
-          pos++;
-          ch = commentWhitespace();
+          ch = '\0';
         }
       }
-      if (nameEnd != nullptr && (isMethodOnly ? ch == '(' : (ch == ':' || ch == '('))) {
-        addExport(std::string_view(nameStart, static_cast<size_t>(nameEnd - nameStart)), exportLine);
+      if (ch == '*') {
+        methodOnly = true;
+        pos++;
+        ch = commentWhitespace();
+      }
+      bool computed = (ch == '[');
+      if (computed) {
+        pos++;
+        ch = commentWhitespace();
+      }
+      nameStart = pos;
+      exportLine = line;
+      const char* nameEnd = nullptr;
+      if (ch == '\'' || ch == '"') {
+        stringLiteral(ch);
+        if (last_error) return;
+        nameEnd = ++pos;
+      } else if (!computed && methodOnly && identifier(ch)) {
+        nameEnd = pos;
+      }
+      if (nameEnd) {
+        ch = commentWhitespace();
+        if (computed) {
+          if (ch != ']') nameEnd = nullptr;
+          else { pos++; ch = commentWhitespace(); }
+        }
+        if (nameEnd && (ch == '(' || (!methodOnly && ch == ':')))
+          addExport(std::string_view(nameStart, nameEnd - nameStart), exportLine);
       }
     }
-
-    revert();
+    pos = revertPos;
+    line = revertLine;
   }
 
   void tryParseExportsDotAssign(bool assign) {
@@ -903,15 +920,14 @@ private:
       }
       case '=': {
         if (assign) {
-          if (peekNext() == '=') break;
+          if (pos + 1 < end && *(pos + 1) == '=') break;
           re_exports.clear();
           pos++;
           ch = commentWhitespace();
-          if (ch == '{') {
+          if (ch == '{')
             exportObjectPos = pos;
-          } else if (ch == 'r') {
+          if (ch == 'r')
             tryParseRequire(RequireType::ExportAssign);
-          }
         }
         break;
       }
@@ -1149,7 +1165,7 @@ private:
           if (ch != '{') break;
           pos++;
           ch = commentWhitespace();
-          if (ch != 'i' || peekNext() != 'f') break;
+          if (ch != 'i' || pos + 1 >= end || *(pos + 1) != 'f') break;
           pos += 2;
           ch = commentWhitespace();
           if (ch != '(') break;
@@ -1171,7 +1187,7 @@ private:
             if (ch != quot) break;
             pos++;
             ch = commentWhitespace();
-            if (ch != '|' || peekNext() != '|') break;
+            if (ch != '|' || pos + 1 >= end || *(pos + 1) != '|') break;
             pos += 2;
             ch = commentWhitespace();
             if (!matchesAt(pos, end, it_id)) break;
@@ -1198,7 +1214,7 @@ private:
               pos++;
             ch = commentWhitespace();
 
-            if (ch == 'i' && peekNext() == 'f') {
+            if (ch == 'i' && pos + 1 < end && *(pos + 1) == 'f') {
               bool inIf = true;
               pos += 2;
               ch = commentWhitespace();
@@ -1217,7 +1233,7 @@ private:
                 if (ch == ';')
                   pos++;
                 ch = commentWhitespace();
-                if (ch == 'i' && peekNext() == 'f') {
+                if (ch == 'i' && pos + 1 < end && *(pos + 1) == 'f') {
                   pos += 2;
                   ch = commentWhitespace();
                   if (ch != '(') break;
@@ -1238,7 +1254,7 @@ private:
                 ch = commentWhitespace();
                 if (!readExportsOrModuleDotExports(ch)) break;
                 ch = commentWhitespace();
-                if (ch != '&' || peekNext() != '&') break;
+                if (ch != '&' || pos + 1 >= end || *(pos + 1) != '&') break;
                 pos += 2;
                 ch = commentWhitespace();
                 if (!readExportsOrModuleDotExports(ch)) break;
@@ -1291,7 +1307,7 @@ private:
             pos++;
             ch = commentWhitespace();
             if (ch == '&') {
-              if (peekNext() != '&') break;
+              if (pos + 1 >= end || *(pos + 1) != '&') break;
               pos += 2;
               ch = commentWhitespace();
               if (ch != '!') break;
@@ -1480,8 +1496,7 @@ private:
   }
 
   void tryBacktrackAddStarExportBinding(const char* bPos) {
-    if (bPos <= source) return;
-    bPos--;
+    if (bPos < source) return;
     while (bPos > source && *bPos == ' ')
       bPos--;
     if (*bPos == '=') {
@@ -1504,13 +1519,14 @@ private:
         starExportStack->id = std::string_view(bPos + 1, static_cast<size_t>(id_end - bPos));
         while (bPos > source && *bPos == ' ')
           bPos--;
+        if (bPos <= source) return;
         switch (*bPos) {
           case 'r':
-            if (!readPrecedingKeyword(bPos, "var"))
+            if (!readPrecedingKeyword(bPos - 1, "va"))
               return;
             break;
           case 't':
-            if (!readPrecedingKeyword(bPos, "let") && !readPrecedingKeyword(bPos, "const"))
+            if (!readPrecedingKeyword(bPos - 1, "le") && !readPrecedingKeyword(bPos - 1, "cons"))
               return;
             break;
           default:
@@ -1527,7 +1543,8 @@ private:
     char ch = commentWhitespace();
     switch (ch) {
       case '(':
-        pushOpenToken('(', startPos);
+        openTokenTypeStack_[openTokenDepth] = '(';
+        openTokenPosStack_[openTokenDepth++] = startPos;
         return;
       case '.':
         // Check if followed by 'meta' (possibly with whitespace)
@@ -1581,9 +1598,6 @@ public:
       exports(out_exports), re_exports(out_re_exports) {}
 
   bool parse(std::string_view file_contents) {
-    if (file_contents.empty())
-      return true;
-
     source = file_contents.data();
     pos = source;
     end = source + file_contents.size();
@@ -1633,8 +1647,8 @@ public:
             continue;
           case 'r': {
             const char* startPos = pos;
-            if (tryParseRequire(RequireType::Import) && keywordStart(startPos))
-              tryBacktrackAddStarExportBinding(startPos);
+            if (tryParseRequire(RequireType::Import) && keywordStart(startPos) && startPos > source)
+              tryBacktrackAddStarExportBinding(startPos - 1);
             lastTokenPos = pos;
             continue;
           }
@@ -1644,19 +1658,19 @@ public:
               pos += 23;
               if (*pos == '(') {
                 pos++;
-                if (!pushOpenToken('(', lastTokenPos))
-                  return false;
-                if (pos < end && tryParseRequire(RequireType::Import) && keywordStart(startPos))
-                  tryBacktrackAddStarExportBinding(startPos);
+                openTokenTypeStack_[openTokenDepth] = '(';
+                openTokenPosStack_[openTokenDepth++] = lastTokenPos;
+                if (pos < end && tryParseRequire(RequireType::Import) && keywordStart(startPos) && startPos > source)
+                  tryBacktrackAddStarExportBinding(startPos - 1);
               }
             } else if (pos + 8 < end && matchesAt(pos + 1, end, "_export") && (keywordStart(pos) || *(pos - 1) == '.')) {
               pos += 8;
               if (pos + 4 < end && matchesAt(pos, end, "Star"))
                 pos += 4;
               if (*pos == '(') {
-                if (!pushOpenToken('(', lastTokenPos))
-                  return false;
-                if (peekNext() == 'r') {
+                openTokenTypeStack_[openTokenDepth] = '(';
+                openTokenPosStack_[openTokenDepth++] = lastTokenPos;
+                if (pos + 1 < end && *(pos + 1) == 'r') {
                   pos++;
                   tryParseRequire(RequireType::ExportStar);
                 }
@@ -1700,33 +1714,25 @@ public:
           openTokenDepth--;
           break;
         case '[':
-          if (openTokenDepth > 0 &&
-              (openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace ||
-               openTokenTypeStack_[openTokenDepth - 1] == '[')) {
-            if (!pushOpenToken('[', lastTokenPos))
-              return false;
-          }
+          if (openTokenDepth > 0 && (openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace ||
+                                     openTokenTypeStack_[openTokenDepth - 1] == '['))
+            if (!pushOpenToken('[', lastTokenPos)) return false;
           break;
         case ']':
-          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == '[')
-            openTokenDepth--;
+          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == '[') openTokenDepth--;
           break;
         case ',':
-          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace)
-            readExportProperty();
+          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace) readExportProperty();
           break;
-        case '{':
-          if (pos == exportObjectPos) {
-            exportObjectPos = nullptr;
-            if (!pushOpenToken(kExportObjectBrace, lastTokenPos))
-              return false;
-            readExportProperty();
-          } else {
-            if (!pushOpenToken('{', lastTokenPos, nextBraceIsClass))
-              return false;
-            nextBraceIsClass = false;
-          }
+        case '{': {
+          bool isExportObj = (pos == exportObjectPos);
+          if (isExportObj) exportObjectPos = nullptr;
+          if (!pushOpenToken(isExportObj ? kExportObjectBrace : '{', lastTokenPos, !isExportObj && nextBraceIsClass))
+            return false;
+          if (isExportObj) readExportProperty();
+          else nextBraceIsClass = false;
           break;
+        }
         case '}':
           if (openTokenDepth == 0) {
             syntaxError(lexer_error::UNEXPECTED_BRACE);
@@ -1747,7 +1753,7 @@ public:
           stringLiteral(ch);
           break;
         case '/': {
-          char next_ch = peekNext();
+          char next_ch = pos + 1 < end ? *(pos + 1) : '\0';
           if (next_ch == '/') {
             lineComment();
             continue;

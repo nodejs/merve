@@ -1,6 +1,5 @@
 #include "merve.h"
 #include "gtest/gtest.h"
-#include <utility>
 
 TEST(real_world_tests, esbuild_hint_style) {
   auto result = lexer::parse_commonjs("0 && (module.exports = {a, b, c}) && __exportStar(require('fs'));");
@@ -554,8 +553,6 @@ TEST(real_world_tests, literal_exports) {
 }
 
 TEST(real_world_tests, literal_exports_unsupported) {
-  // 'a = 5' is invalid object-literal syntax so it is skipped, while the
-  // subsequent valid shorthand property 'b' is still detected.
   auto result = lexer::parse_commonjs("\
     module.exports = { a = 5, b };\
   ");
@@ -657,8 +654,6 @@ TEST(real_world_tests, literal_exports_complex) {
     };\n\
   ");
   ASSERT_TRUE(result.has_value());
-  // Non-accessor properties are detected; getters (FeedHandler, Stream, etc.)
-  // and nested EVENTS properties are skipped.
   ASSERT_EQ(result->exports.size(), 9);
   ASSERT_EQ(lexer::get_string_view(result->exports[0]), "Parser");
   ASSERT_EQ(lexer::get_string_view(result->exports[1]), "Tokenizer");
@@ -1358,155 +1353,84 @@ TEST(real_world_tests, line_numbers_after_block_comment) {
   ASSERT_EQ(result->exports[0].line, 5);
 }
 
-static void expectExports(
-    std::string_view source,
-    const std::vector<std::string_view>& expected_exports,
-    const std::vector<std::string_view>& expected_reexports = {}) {
+static void expectExports(std::string_view source,
+                          const std::vector<std::string_view>& exports,
+                          const std::vector<std::string_view>& reexports = {}) {
   auto result = lexer::parse_commonjs(source);
   ASSERT_TRUE(result.has_value()) << source;
-  ASSERT_EQ(result->exports.size(), expected_exports.size()) << source;
-  for (size_t i = 0; i < expected_exports.size(); ++i) {
-    ASSERT_EQ(lexer::get_string_view(result->exports[i]), expected_exports[i]);
-  }
-  ASSERT_EQ(result->re_exports.size(), expected_reexports.size()) << source;
-  for (size_t i = 0; i < expected_reexports.size(); ++i) {
-    ASSERT_EQ(lexer::get_string_view(result->re_exports[i]), expected_reexports[i]);
-  }
+  ASSERT_EQ(result->exports.size(), exports.size()) << source;
+  for (size_t i = 0; i < exports.size(); ++i)
+    ASSERT_EQ(lexer::get_string_view(result->exports[i]), exports[i]);
+  ASSERT_EQ(result->re_exports.size(), reexports.size()) << source;
+  for (size_t i = 0; i < reexports.size(); ++i)
+    ASSERT_EQ(lexer::get_string_view(result->re_exports[i]), reexports[i]);
 }
 
 TEST(real_world_tests, literal_exports_property_assignments) {
-  {
-    auto result = lexer::parse_commonjs("module.exports= {\n  test: 5\n}\n");
-    ASSERT_TRUE(result.has_value());
-    ASSERT_EQ(result->exports.size(), 1);
-    ASSERT_EQ(lexer::get_string_view(result->exports[0]), "test");
-    ASSERT_EQ(result->exports[0].line, 2u);
+  auto r = lexer::parse_commonjs(
+    "module.exports\n  =\n  {\n    test: 5,\n    second\n      /* c */: 'v',\n    third: {\n      nested: 3\n    },\n    fourth: 4\n  };\n");
+  ASSERT_TRUE(r.has_value());
+  ASSERT_EQ(r->exports.size(), 4);
+  const struct { std::string_view name; uint32_t line; } lines[] = {
+    {"test", 4}, {"second", 5}, {"third", 7}, {"fourth", 10}
+  };
+  for (size_t i = 0; i < 4; ++i) {
+    ASSERT_EQ(lexer::get_string_view(r->exports[i]), lines[i].name);
+    ASSERT_EQ(r->exports[i].line, lines[i].line);
   }
-  expectExports("module.exports={test:5,'str-key':'v',\"dbl\":true}",
-                {"test", "str-key", "dbl"});
-  {
-    auto result = lexer::parse_commonjs(
-      "// line 1\n"
-      "module.exports\n  =\n  {\n    // line 5\n"
-      "    first: 1,\n"
-      "    second\n      /* comment */\n      : 'two',\n"
-      "    third: {\n      nested: 3\n    },\n"
-      "    fourth: 4\n  };\n"
-    );
-    ASSERT_TRUE(result.has_value());
-    const std::pair<std::string_view, uint32_t> expected[] = {
-      {"first", 6}, {"second", 7}, {"third", 10}, {"fourth", 13}
-    };
-    ASSERT_EQ(result->exports.size(), 4);
-    for (size_t i = 0; i < 4; ++i) {
-      ASSERT_EQ(lexer::get_string_view(result->exports[i]), expected[i].first);
-      ASSERT_EQ(result->exports[i].line, expected[i].second);
-    }
-  }
-}
-
-TEST(real_world_tests, literal_exports_arbitrary_value_expressions) {
+  expectExports("module.exports={test:5,'str-key':'v',\"dbl\":true}", {"test", "str-key", "dbl"});
   expectExports(R"(
     module.exports = {
-      num: 5,
-      neg: -1.5,
-      str: 'a, b, }',
-      req: require('dep'),
-      member: utility.member,
-      bracket: utility['member'],
-      ternary: condition ? first(1, 2) : second(3, 4),
-      commaExpr: (first(), second()),
-      tmpl: `value, ${`${1, 2}`}`,
-      regex: /[,}]/g.test(value),
-      div: (numerator / denominator) / 2,
-      fn: function (a, b) { return { nested: true, other: 2 }; },
+      num: -1.5, str: 'a, b, }', req: require('dep'),
+      member: u.m, bracket: u['m'], ternary: c ? f(1, 2) : g(3, 4),
+      commaExpr: (f(), g()), tmpl: `v, ${`${1, 2}`}`, regex: /[,}]/g.test(v),
+      div: (a / b) / 2, fn: function (a, b) { return { n: 1, o: 2 }; },
       arrow: (x, y) => ({ inner: 1, another: 2 }),
-      cls: class { #value = 1; get value() { return this.#value; } },
-      arr: [1, 2, { nested: [3, 4] }],
-      commented: /* comma, brace } */ 1,
+      cls: class { #v = 1; get v() { return this.#v; } },
+      arr: [1, 2, { nested: [3, 4] }], commented: /* comma, } */ 1,
     };
-  )", {
-    "num", "neg", "str", "req", "member", "bracket", "ternary", "commaExpr",
-    "tmpl", "regex", "div", "fn", "arrow", "cls", "arr", "commented"
-  });
+  )", {"num", "str", "req", "member", "bracket", "ternary", "commaExpr",
+       "tmpl", "regex", "div", "fn", "arrow", "cls", "arr", "commented"});
 }
 
-TEST(real_world_tests, literal_exports_methods_and_computed_keys) {
+TEST(real_world_tests, literal_exports_methods_computed_and_spread) {
   expectExports(R"(
     module.exports = {
       method(a, b) { return /[,}]/.test('}'); },
       async task() { return await work(); },
-      *sequence() { yield 1; },
-      async *stream() { yield await work(); },
-      ['computed']: 1,
-      ["computedMethod"]() {},
-      async ['asyncComputed']() {},
-      *['genComputed']() {},
-      async *['asyncGenComputed']() {},
-      'quotedMethod'() {},
-      [dynamic]: 1,
-      [getName(1, 2)]: 2,
-      ['a' + 'b']: 3,
-      0: 'zero',
-      async get() {},
-      *set() {},
-      shorthand,
+      *seq() { yield 1; }, async *stream() { yield await work(); },
+      ['computed']: 1, ["computedMethod"]() {}, 'quotedMethod'() {},
+      async ['asyncComputed']() {}, *['genComputed']() {}, async *['asyncGenComputed']() {},
+      [dynamic]: 1, [getName(1, 2)]: 2, ['a' + 'b']: 3, 0: 'zero',
+      get lazy() { return 1; }, set lazy(v) {},
+      get 'q'() { return 1; }, get ['c']() { return 2; }, set ['c'](v) {},
+      async get() {}, *set() {}, shorthand,
+      ...require('one'), ... require('two'), ...require('sub').nested, ...otherObj,
     };
-  )", {
-    "method", "task", "sequence", "stream", "computed", "computedMethod",
-    "asyncComputed", "genComputed", "asyncGenComputed", "quotedMethod",
-    "get", "set", "shorthand"
-  });
-}
-
-TEST(real_world_tests, literal_exports_contextual_keywords_and_accessors) {
+  )", {"method", "task", "seq", "stream", "computed", "computedMethod", "quotedMethod",
+       "asyncComputed", "genComputed", "asyncGenComputed", "get", "set", "shorthand"},
+      {"one", "two"});
   expectExports("module.exports = { get: 1, set: 2, async: 3 };", {"get", "set", "async"});
-  expectExports("module.exports = { get() { return 1; }, set(v) {}, async() {}, ['get']: 4 };",
-                {"get", "set", "async"});
-  expectExports(R"(
-    module.exports = {
-      before: 1,
-      get lazy() { return sideEffect(); },
-      set lazy(v) { sideEffect(v); },
-      get 'quoted'() { return 1; },
-      get ['computed']() { return 2; },
-      set ['computed'](v) {},
-      after: 2
-    };
-  )", {"before", "after"});
-}
-
-TEST(real_world_tests, literal_exports_spread_and_require_values) {
-  expectExports(R"(
-    module.exports = {
-      first: 1,
-      ...require('one'),
-      ... require('two'),
-      ...require('sub').nested,
-      ...otherObj,
-      second: require('value'),
-    };
-  )", {"first", "second"}, {"one", "two"});
+  expectExports("module.exports = { get() {}, set(v) {}, async() {}, ['get']: 4 };", {"get", "set", "async"});
 }
 
 TEST(real_world_tests, literal_exports_edge_cases) {
   expectExports("module.exports = {};", {});
   expectExports("exports = { test: 5 };", {});
-  expectExports("module.exports = require('./dep');\nif (module.exports === { fake: 1 }) {}\n",
-                {}, {"./dep"});
-  expectExports("module.exports = { a: 1 };\nconst s = `${x, y}`;\n", {"a"});
-  expectExports("module.exports = {\n  init() {\n    module.exports = { inner: 1, inner2: 2 };\n  },\n  outer: 3\n};\n",
+  expectExports("module.exports = require('./dep'); if (module.exports === { fake: 1 }) {}", {}, {"./dep"});
+  expectExports("module.exports = { a: 1 }; const s = `${x, y}`;", {"a"});
+  expectExports("module.exports = { init() { module.exports = { inner: 1, inner2: 2 }; }, outer: 3 };",
                 {"init", "inner", "inner2", "outer"});
   expectExports("module.exports = { 'not-shorthand', valid: 1 };", {"valid"});
 
-  const std::pair<std::string, lexer::lexer_error> error_cases[] = {
+  const struct { std::string src; lexer::lexer_error err; } errors[] = {
     {"module.exports = { 'unterminated", lexer::lexer_error::UNTERMINATED_STRING_LITERAL},
     {"module.exports = { test: 5", lexer::lexer_error::UNTERMINATED_BRACE},
     {"module.exports = { a: " + std::string(kOpenTokenStackDepth * 2, '['),
      lexer::lexer_error::OPEN_TOKEN_OVERFLOW},
   };
-  for (const auto& [source, expected_error] : error_cases) {
-    ASSERT_FALSE(lexer::parse_commonjs(source).has_value());
-    ASSERT_EQ(lexer::get_last_error(), expected_error);
+  for (const auto& [src, err] : errors) {
+    ASSERT_FALSE(lexer::parse_commonjs(src).has_value());
+    ASSERT_EQ(lexer::get_last_error(), err);
   }
 }

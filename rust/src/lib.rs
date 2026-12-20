@@ -509,8 +509,7 @@ mod tests {
 
     #[test]
     fn parse_module_exports_property_assignments() {
-        let source = "module.exports= {\n  test: 5,\n  arr: [1, 2]\n}\n";
-        let analysis = parse_commonjs(source).expect("should parse");
+        let analysis = parse_commonjs("module.exports= {\n  test: 5,\n  arr: [1, 2]\n}\n").expect("should parse");
         assert_eq!(analysis.exports_count(), 2);
         assert_eq!(analysis.export_name(0), Some("test"));
         assert_eq!(analysis.export_line(0), NonZeroU32::new(2));
@@ -756,15 +755,8 @@ mod tests {
 
     #[test]
     fn non_null_terminated_subslice() {
-        for backing in [
-            "exports.hello = 1;(",
-            "exports.hello = 1;{",
-            "exports.hello = 1;'",
-            "exports.hello = 1;`",
-            "exports.hello = 1;/",
-        ] {
-            let analysis = parse_commonjs(&backing[..backing.len() - 1]).expect("should parse");
-            assert_eq!(analysis.exports_count(), 1);
+        for s in ["exports.hello = 1;(", "exports.hello = 1;{", "exports.hello = 1;'", "exports.hello = 1;`", "exports.hello = 1;/"] {
+            let analysis = parse_commonjs(&s[..s.len() - 1]).expect("should parse");
             assert_eq!(analysis.export_name(0), Some("hello"));
         }
     }

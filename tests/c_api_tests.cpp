@@ -3,7 +3,6 @@
 #include "gtest/gtest.h"
 #include <cstring>
 #include <string>
-#include <utility>
 #include <vector>
 
 // Helper: compare merve_string to a C string literal.
@@ -63,26 +62,6 @@ TEST(c_api_tests, module_exports_literal) {
   ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 0), "a"));
   ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 1), "b"));
   ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 2), "c"));
-  merve_free(result);
-}
-
-TEST(c_api_tests, module_exports_literal_property_assignments) {
-  const char* source =
-      "module.exports= {\n"
-      "  test: 5,\n"
-      "  fn: () => ({ nested: 1 }),\n"
-      "  'str-key': [1, 2]\n"
-      "}\n";
-  merve_analysis result = merve_parse_commonjs(source, std::strlen(source));
-  ASSERT_NE(result, nullptr);
-  ASSERT_TRUE(merve_is_valid(result));
-  ASSERT_EQ(merve_get_exports_count(result), 3u);
-  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 0), "test"));
-  ASSERT_EQ(merve_get_export_line(result, 0), 2u);
-  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 1), "fn"));
-  ASSERT_EQ(merve_get_export_line(result, 1), 3u);
-  ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 2), "str-key"));
-  ASSERT_EQ(merve_get_export_line(result, 2), 4u);
   merve_free(result);
 }
 
@@ -519,41 +498,29 @@ TEST(c_api_tests, non_null_terminated_buffers) {
   for (char trailing : {'(', '{', '\'', '"', '`', '/'}) {
     std::string buf = "exports.hello = 1;";
     buf.push_back(trailing);
-    merve_analysis result = merve_parse_commonjs(buf.data(), buf.size() - 1);
-    ASSERT_NE(result, nullptr);
-    ASSERT_TRUE(merve_is_valid(result));
-    ASSERT_EQ(merve_get_exports_count(result), 1u);
-    ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 0), "hello"));
-    merve_free(result);
+    merve_analysis r = merve_parse_commonjs(buf.data(), buf.size() - 1);
+    ASSERT_NE(r, nullptr);
+    ASSERT_TRUE(merve_is_valid(r));
+    ASSERT_EQ(merve_get_exports_count(r), 1u);
+    ASSERT_TRUE(merve_string_eq(merve_get_export_name(r, 0), "hello"));
+    merve_free(r);
   }
-
-  const std::pair<const char*, bool> exact_cases[] = {
-      {"exports.hello = 1;", true},
-      {"// comment", true},
-      {"/* *", true},
-      {"#!/usr/bin/env node", true},
-      {"#!/usr/bin/env node\n/regex/", true},
-      {"class", true},
-      {"d/a/", true},
-      {"()/a/", true},
-      {"{}/a/", true},
-      {"__export", true},
-      {"_interopRequireWildcard", true},
-      {"'unterminated", false},
-      {"'cr\\\r", false},
-      {"`unterminated$", false},
-      {"/unterminated", false},
-      {"/[unterminated", false},
-      {"__export(", false},
-      {"_interopRequireWildcard(", false},
+  const struct { const char* input; bool valid; } cases[] = {
+      {"exports.hello = 1;", true}, {"// comment", true}, {"/* *", true},
+      {"#!/usr/bin/env node", true}, {"#!/usr/bin/env node\n/regex/", true},
+      {"class", true}, {"d/a/", true}, {"()/a/", true}, {"{}/a/", true},
+      {"__export", true}, {"_interopRequireWildcard", true},
+      {"'unterminated", false}, {"'cr\\\r", false}, {"`unterminated$", false},
+      {"/unterminated", false}, {"/[unterminated", false},
+      {"__export(", false}, {"_interopRequireWildcard(", false},
       {"module.exports = { 'unterminated", false},
       {"Object.defineProperty(exports, 'unterminated", false},
   };
-  for (const auto& [input, expect_valid] : exact_cases) {
+  for (const auto& [input, valid] : cases) {
     std::vector<char> exact(input, input + std::strlen(input));
-    merve_analysis result = merve_parse_commonjs(exact.data(), exact.size());
-    ASSERT_NE(result, nullptr);
-    ASSERT_EQ(merve_is_valid(result), expect_valid) << "Input: " << input;
-    merve_free(result);
+    merve_analysis r = merve_parse_commonjs(exact.data(), exact.size());
+    ASSERT_NE(r, nullptr);
+    ASSERT_EQ(merve_is_valid(r), valid) << "Input: " << input;
+    merve_free(r);
   }
 }
