@@ -3,6 +3,7 @@
 #include "gtest/gtest.h"
 #include <cstring>
 #include <string>
+#include <vector>
 
 // Helper: compare merve_string to a C string literal.
 static bool merve_string_eq(merve_string s, const char* expected) {
@@ -491,4 +492,35 @@ TEST(c_api_tests, open_token_overflow) {
   ASSERT_FALSE(merve_is_valid(result));
   ASSERT_EQ(merve_get_last_error(), MERVE_ERROR_OPEN_TOKEN_OVERFLOW);
   merve_free(result);
+}
+
+TEST(c_api_tests, non_null_terminated_buffers) {
+  for (char trailing : {'(', '{', '\'', '"', '`', '/'}) {
+    std::string buf = "exports.hello = 1;";
+    buf.push_back(trailing);
+    merve_analysis r = merve_parse_commonjs(buf.data(), buf.size() - 1);
+    ASSERT_NE(r, nullptr);
+    ASSERT_TRUE(merve_is_valid(r));
+    ASSERT_EQ(merve_get_exports_count(r), 1u);
+    ASSERT_TRUE(merve_string_eq(merve_get_export_name(r, 0), "hello"));
+    merve_free(r);
+  }
+  const struct { const char* input; bool valid; } cases[] = {
+      {"exports.hello = 1;", true}, {"// comment", true}, {"/* *", true},
+      {"#!/usr/bin/env node", true}, {"#!/usr/bin/env node\n/regex/", true},
+      {"class", true}, {"d/a/", true}, {"()/a/", true}, {"{}/a/", true},
+      {"__export", true}, {"_interopRequireWildcard", true},
+      {"'unterminated", false}, {"'cr\\\r", false}, {"`unterminated$", false},
+      {"/unterminated", false}, {"/[unterminated", false},
+      {"__export(", false}, {"_interopRequireWildcard(", false},
+      {"module.exports = { 'unterminated", false},
+      {"Object.defineProperty(exports, 'unterminated", false},
+  };
+  for (const auto& [input, valid] : cases) {
+    std::vector<char> exact(input, input + std::strlen(input));
+    merve_analysis r = merve_parse_commonjs(exact.data(), exact.size());
+    ASSERT_NE(r, nullptr);
+    ASSERT_EQ(merve_is_valid(r), valid) << "Input: " << input;
+    merve_free(r);
+  }
 }

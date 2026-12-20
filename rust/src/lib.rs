@@ -508,6 +508,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_module_exports_property_assignments() {
+        let analysis = parse_commonjs("module.exports= {\n  test: 5,\n  arr: [1, 2]\n}\n").expect("should parse");
+        assert_eq!(analysis.exports_count(), 2);
+        assert_eq!(analysis.export_name(0), Some("test"));
+        assert_eq!(analysis.export_line(0), NonZeroU32::new(2));
+        assert_eq!(analysis.export_name(1), Some("arr"));
+        assert_eq!(analysis.export_line(1), NonZeroU32::new(3));
+    }
+
+    #[test]
     fn parse_reexports() {
         let source = r#"module.exports = require("./other");"#;
         let analysis = parse_commonjs(source).expect("should parse");
@@ -741,6 +751,14 @@ mod tests {
         let a2 = parse_commonjs(src2).expect("should parse");
         assert_eq!(a1.export_name(0), Some("a"));
         assert_eq!(a2.export_name(0), Some("b"));
+    }
+
+    #[test]
+    fn non_null_terminated_subslice() {
+        for s in ["exports.hello = 1;(", "exports.hello = 1;{", "exports.hello = 1;'", "exports.hello = 1;`", "exports.hello = 1;/"] {
+            let analysis = parse_commonjs(&s[..s.len() - 1]).expect("should parse");
+            assert_eq!(analysis.export_name(0), Some("hello"));
+        }
     }
 
     #[test]
