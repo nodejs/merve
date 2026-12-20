@@ -26,7 +26,7 @@ impl Target {
 
 impl Display for Target {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        write!(f, "{}-{}", &self.architecture, &self.vendor)?;
+        write!(f, "{}-{}", self.architecture, self.vendor)?;
 
         if let Some(ref system) = self.system {
             write!(f, "-{}", system)
