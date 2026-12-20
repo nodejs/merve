@@ -3,6 +3,7 @@
 #include "gtest/gtest.h"
 #include <cstring>
 #include <string>
+#include <vector>
 
 // Helper: compare merve_string to a C string literal.
 static bool merve_string_eq(merve_string s, const char* expected) {
@@ -511,4 +512,78 @@ TEST(c_api_tests, open_token_overflow) {
   ASSERT_FALSE(merve_is_valid(result));
   ASSERT_EQ(merve_get_last_error(), MERVE_ERROR_OPEN_TOKEN_OVERFLOW);
   merve_free(result);
+}
+
+TEST(c_api_tests, non_null_terminated_buffers) {
+  // Trailing bytes immediately after the slice length must never be read.
+  const std::string trailing_cases[] = {
+      "exports.hello = 1;(",
+      "exports.hello = 1;{",
+      "exports.hello = 1;'",
+      "exports.hello = 1;\"",
+      "exports.hello = 1;`",
+      "exports.hello = 1;/",
+  };
+  for (const auto& buf : trailing_cases) {
+    merve_analysis result = merve_parse_commonjs(buf.data(), buf.size() - 1);
+    ASSERT_NE(result, nullptr);
+    ASSERT_TRUE(merve_is_valid(result));
+    ASSERT_EQ(merve_get_exports_count(result), 1u);
+    ASSERT_TRUE(merve_string_eq(merve_get_export_name(result, 0), "hello"));
+    merve_free(result);
+  }
+
+  // Exact-sized heap buffers without NUL terminators (triggers ASAN on OOB).
+  const char* valid_inputs[] = {
+      "exports.hello = 1;",
+      "// comment at eof",
+      "/* unterminated comment",
+      "/* *",
+      "#!/usr/bin/env node",
+      "#!/usr/bin/env node\n/regex/",
+      "class",
+      "d/a/",
+      "()/a/",
+      "{}/a/",
+      "export",
+      "exports",
+      "module",
+      "Object",
+      "require",
+      "import",
+      "__export",
+      "__exportStar",
+      "_interopRequireWildcard",
+  };
+  for (const char* input : valid_inputs) {
+    std::vector<char> exact(input, input + std::strlen(input));
+    merve_analysis result = merve_parse_commonjs(exact.data(), exact.size());
+    ASSERT_NE(result, nullptr);
+    ASSERT_TRUE(merve_is_valid(result)) << "Failed on input: " << input;
+    merve_free(result);
+  }
+
+  // Unterminated constructs in exact-sized heap buffers without NUL.
+  const char* error_inputs[] = {
+      "'unterminated",
+      "'escape\\",
+      "'cr\\\r",
+      "`unterminated$",
+      "/unterminated",
+      "/[unterminated",
+      "__export(",
+      "__exportStar(",
+      "_interopRequireWildcard(",
+      "require('unterminated",
+      "exports['unterminated",
+      "module.exports = { 'unterminated",
+      "Object.defineProperty(exports, 'unterminated",
+  };
+  for (const char* input : error_inputs) {
+    std::vector<char> exact(input, input + std::strlen(input));
+    merve_analysis result = merve_parse_commonjs(exact.data(), exact.size());
+    ASSERT_NE(result, nullptr);
+    ASSERT_FALSE(merve_is_valid(result)) << "Expected error on input: " << input;
+    merve_free(result);
+  }
 }
