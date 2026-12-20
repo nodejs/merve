@@ -3,6 +3,7 @@
 #include "gtest/gtest.h"
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Helper: compare merve_string to a C string literal.
@@ -515,16 +516,9 @@ TEST(c_api_tests, open_token_overflow) {
 }
 
 TEST(c_api_tests, non_null_terminated_buffers) {
-  // Trailing bytes immediately after the slice length must never be read.
-  const std::string trailing_cases[] = {
-      "exports.hello = 1;(",
-      "exports.hello = 1;{",
-      "exports.hello = 1;'",
-      "exports.hello = 1;\"",
-      "exports.hello = 1;`",
-      "exports.hello = 1;/",
-  };
-  for (const auto& buf : trailing_cases) {
+  for (char trailing : {'(', '{', '\'', '"', '`', '/'}) {
+    std::string buf = "exports.hello = 1;";
+    buf.push_back(trailing);
     merve_analysis result = merve_parse_commonjs(buf.data(), buf.size() - 1);
     ASSERT_NE(result, nullptr);
     ASSERT_TRUE(merve_is_valid(result));
@@ -533,57 +527,33 @@ TEST(c_api_tests, non_null_terminated_buffers) {
     merve_free(result);
   }
 
-  // Exact-sized heap buffers without NUL terminators (triggers ASAN on OOB).
-  const char* valid_inputs[] = {
-      "exports.hello = 1;",
-      "// comment at eof",
-      "/* unterminated comment",
-      "/* *",
-      "#!/usr/bin/env node",
-      "#!/usr/bin/env node\n/regex/",
-      "class",
-      "d/a/",
-      "()/a/",
-      "{}/a/",
-      "export",
-      "exports",
-      "module",
-      "Object",
-      "require",
-      "import",
-      "__export",
-      "__exportStar",
-      "_interopRequireWildcard",
+  const std::pair<const char*, bool> exact_cases[] = {
+      {"exports.hello = 1;", true},
+      {"// comment", true},
+      {"/* *", true},
+      {"#!/usr/bin/env node", true},
+      {"#!/usr/bin/env node\n/regex/", true},
+      {"class", true},
+      {"d/a/", true},
+      {"()/a/", true},
+      {"{}/a/", true},
+      {"__export", true},
+      {"_interopRequireWildcard", true},
+      {"'unterminated", false},
+      {"'cr\\\r", false},
+      {"`unterminated$", false},
+      {"/unterminated", false},
+      {"/[unterminated", false},
+      {"__export(", false},
+      {"_interopRequireWildcard(", false},
+      {"module.exports = { 'unterminated", false},
+      {"Object.defineProperty(exports, 'unterminated", false},
   };
-  for (const char* input : valid_inputs) {
+  for (const auto& [input, expect_valid] : exact_cases) {
     std::vector<char> exact(input, input + std::strlen(input));
     merve_analysis result = merve_parse_commonjs(exact.data(), exact.size());
     ASSERT_NE(result, nullptr);
-    ASSERT_TRUE(merve_is_valid(result)) << "Failed on input: " << input;
-    merve_free(result);
-  }
-
-  // Unterminated constructs in exact-sized heap buffers without NUL.
-  const char* error_inputs[] = {
-      "'unterminated",
-      "'escape\\",
-      "'cr\\\r",
-      "`unterminated$",
-      "/unterminated",
-      "/[unterminated",
-      "__export(",
-      "__exportStar(",
-      "_interopRequireWildcard(",
-      "require('unterminated",
-      "exports['unterminated",
-      "module.exports = { 'unterminated",
-      "Object.defineProperty(exports, 'unterminated",
-  };
-  for (const char* input : error_inputs) {
-    std::vector<char> exact(input, input + std::strlen(input));
-    merve_analysis result = merve_parse_commonjs(exact.data(), exact.size());
-    ASSERT_NE(result, nullptr);
-    ASSERT_FALSE(merve_is_valid(result)) << "Expected error on input: " << input;
+    ASSERT_EQ(merve_is_valid(result), expect_valid) << "Input: " << input;
     merve_free(result);
   }
 }

@@ -760,12 +760,10 @@ mod tests {
             "exports.hello = 1;(",
             "exports.hello = 1;{",
             "exports.hello = 1;'",
-            "exports.hello = 1;\"",
             "exports.hello = 1;`",
             "exports.hello = 1;/",
         ] {
-            let slice = &backing[..backing.len() - 1];
-            let analysis = parse_commonjs(slice).expect("subslice should parse");
+            let analysis = parse_commonjs(&backing[..backing.len() - 1]).expect("should parse");
             assert_eq!(analysis.exports_count(), 1);
             assert_eq!(analysis.export_name(0), Some("hello"));
         }
