@@ -57,8 +57,8 @@ jobs:
             cmake_gen: Ninja
             cmake_flags: "-DMERVE_SANITIZE=ON"
             name_suffix: " (ASAN)"
-          # macOS 14
-          - os: macos-14
+          # macOS 26
+          - os: macos-26
             cxx: clang++
             cmake_gen: Ninja
             cmake_flags: ""
@@ -75,7 +75,6 @@ jobs:
             name_suffix: " (ASAN)"
           # Windows
           - os: windows-latest
-            cmake_gen: Visual Studio 17 2022
             cmake_arch: x64
             cmake_config: Release
             cmake_flags: ""
@@ -125,7 +124,7 @@ jobs:
 
       - name: Configure (Windows)
         if: matrix.os == 'windows-latest'
-        run: cmake -DMERVE_TESTING=ON ${{ matrix.cmake_flags }} -G "${{ matrix.cmake_gen }}" -A ${{ matrix.cmake_arch }} -B build
+        run: cmake -DMERVE_TESTING=ON ${{ matrix.cmake_flags }} -A ${{ matrix.cmake_arch }} -B build
 
       - name: Build (Unix)
         if: matrix.os != 'windows-latest'
@@ -154,7 +153,7 @@ jobs:
             toolchain: nightly
           - os: ubuntu-22.04-arm
             toolchain: stable
-          - os: macos-14
+          - os: macos-26
             toolchain: stable
           - os: macos-15
             toolchain: stable
